@@ -125,7 +125,29 @@ object DriveHelper {
             if (!uuid.isNullOrBlank()) {
                 sb.append("&uuid=").append(URLEncoder.encode(uuid, "UTF-8"))
             }
-            return@withContext sb.toString()
+            val candidateUrl = sb.toString()
+
+            // Verify the resolved URL actually returns media bytes, not HTML
+            val verifyConn = (URL(candidateUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                setRequestProperty("Range", "bytes=0-1023")
+                connectTimeout = 15000
+                readTimeout = 15000
+            }
+            val verifyCt = verifyConn.contentType ?: ""
+            val verifyCode = verifyConn.responseCode
+            val verifyFinalUrl = verifyConn.url.toString()
+            verifyConn.disconnect()
+
+            if (verifyCode in 200..299 && !verifyCt.contains("text/html", ignoreCase = true)) {
+                return@withContext verifyFinalUrl
+            }
+
+            // Fallback to Render server proxy if direct Google Drive still returns HTML
+            val cleanBase = serverBaseUrl.trimEnd('/')
+            return@withContext "$cleanBase/api/drive/stream/$encodedId"
         } catch (e: IllegalStateException) {
             throw e
         } catch (_: Exception) {
