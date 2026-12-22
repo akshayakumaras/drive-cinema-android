@@ -58,8 +58,32 @@ object DriveHelper {
             return@withContext "https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
         }
 
+        val encodedId = URLEncoder.encode(fileId, "UTF-8")
+
+        // 1. Try direct drive.usercontent.google.com endpoint first (handles most large public files)
+        val directCandidate = "https://drive.usercontent.google.com/download?id=$encodedId&export=download&authuser=0&confirm=t"
         try {
-            val initialUrl = URL("https://drive.google.com/uc?export=download&id=${URLEncoder.encode(fileId, "UTF-8")}")
+            val probe = (URL(directCandidate).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                setRequestProperty("Range", "bytes=0-1023")
+                connectTimeout = 15000
+                readTimeout = 15000
+            }
+            val probeCt = probe.contentType ?: ""
+            val probeCode = probe.responseCode
+            val probeUrl = probe.url.toString()
+            probe.disconnect()
+            if (probeCode in 200..299 && !probeCt.contains("text/html", ignoreCase = true)) {
+                return@withContext probeUrl
+            }
+        } catch (_: Exception) {
+        }
+
+        // 2. Fallback: fetch uc?export=download and extract dynamic confirm + uuid tokens
+        try {
+            val initialUrl = URL("https://drive.google.com/uc?export=download&id=$encodedId")
             val conn = (initialUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = true
@@ -76,7 +100,14 @@ object DriveHelper {
             }
 
             val html = conn.inputStream.bufferedReader().readText()
+            val finalLandedUrl = conn.url.toString()
             conn.disconnect()
+
+            if (finalLandedUrl.contains("accounts.google.com", ignoreCase = true) ||
+                html.contains("ServiceLogin", ignoreCase = true)
+            ) {
+                throw IllegalStateException("This Drive file is private. Set sharing to 'Anyone with the link' or add an OAuth token in the Drive tab.")
+            }
 
             val confirmRegex = Regex("""name="confirm"\s+value="([^"]+)"""")
             val confirmQueryRegex = Regex("""confirm=([0-9A-Za-z_-]+)""")
@@ -88,16 +119,18 @@ object DriveHelper {
             val uuid = uuidRegex.find(html)?.groupValues?.getOrNull(1)
 
             val sb = StringBuilder("https://drive.usercontent.google.com/download?id=")
-                .append(URLEncoder.encode(fileId, "UTF-8"))
+                .append(encodedId)
                 .append("&export=download&confirm=")
                 .append(URLEncoder.encode(confirm, "UTF-8"))
             if (!uuid.isNullOrBlank()) {
                 sb.append("&uuid=").append(URLEncoder.encode(uuid, "UTF-8"))
             }
             return@withContext sb.toString()
+        } catch (e: IllegalStateException) {
+            throw e
         } catch (_: Exception) {
             val cleanBase = serverBaseUrl.trimEnd('/')
-            "$cleanBase/api/drive/stream/${URLEncoder.encode(fileId, "UTF-8")}"
+            "$cleanBase/api/drive/stream/$encodedId"
         }
     }
 
