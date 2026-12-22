@@ -40,6 +40,62 @@ object DriveHelper {
         return if (!accessToken.isNullOrBlank()) {
             "https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
         } else {
+            // Direct Google Drive download URL (resolved in resolveDirectDriveUrl before playback)
+            "https://drive.google.com/uc?export=download&id=${URLEncoder.encode(fileId, "UTF-8")}"
+        }
+    }
+
+    /**
+     * Resolves a public Google Drive URL directly on Android (handling large-file confirm/uuid tokens),
+     * falling back to the Render proxy server if needed.
+     */
+    suspend fun resolvePlayableUrl(
+        fileId: String,
+        accessToken: String?,
+        serverBaseUrl: String
+    ): String = withContext(Dispatchers.IO) {
+        if (!accessToken.isNullOrBlank()) {
+            return@withContext "https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
+        }
+
+        try {
+            val initialUrl = URL("https://drive.google.com/uc?export=download&id=${URLEncoder.encode(fileId, "UTF-8")}")
+            val conn = (initialUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                setRequestProperty("Range", "bytes=0-4096")
+                connectTimeout = 15000
+                readTimeout = 15000
+            }
+            val ct = conn.contentType ?: ""
+            if (!ct.contains("text/html", ignoreCase = true) && conn.responseCode in 200..299) {
+                val finalUrl = conn.url.toString()
+                conn.disconnect()
+                return@withContext finalUrl
+            }
+
+            val html = conn.inputStream.bufferedReader().readText()
+            conn.disconnect()
+
+            val confirmRegex = Regex("""name="confirm"\s+value="([^"]+)"""")
+            val confirmQueryRegex = Regex("""confirm=([0-9A-Za-z_-]+)""")
+            val uuidRegex = Regex("""name="uuid"\s+value="([^"]+)"""")
+
+            val confirm = confirmRegex.find(html)?.groupValues?.getOrNull(1)
+                ?: confirmQueryRegex.find(html)?.groupValues?.getOrNull(1)
+                ?: "t"
+            val uuid = uuidRegex.find(html)?.groupValues?.getOrNull(1)
+
+            val sb = StringBuilder("https://drive.usercontent.google.com/download?id=")
+                .append(URLEncoder.encode(fileId, "UTF-8"))
+                .append("&export=download&confirm=")
+                .append(URLEncoder.encode(confirm, "UTF-8"))
+            if (!uuid.isNullOrBlank()) {
+                sb.append("&uuid=").append(URLEncoder.encode(uuid, "UTF-8"))
+            }
+            return@withContext sb.toString()
+        } catch (_: Exception) {
             val cleanBase = serverBaseUrl.trimEnd('/')
             "$cleanBase/api/drive/stream/${URLEncoder.encode(fileId, "UTF-8")}"
         }

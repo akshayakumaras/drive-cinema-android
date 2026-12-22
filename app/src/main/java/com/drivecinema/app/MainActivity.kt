@@ -1,5 +1,6 @@
 package com.drivecinema.app
 
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -16,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +50,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun DriveCinemaApp() {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val historyRepo = remember { HistoryRepository(context) }
 
@@ -56,6 +59,9 @@ fun DriveCinemaApp() {
     var playlist by remember { mutableStateOf(DriveHelper.DEMO_VIDEOS) }
     var currentIdx by remember { mutableIntStateOf(0) }
     var resumeTimeSec by remember { mutableLongStateOf(0L) }
+    var manualFullscreen by remember { mutableStateOf(false) }
+
+    val isFullscreen = manualFullscreen || configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Videos, 1: History, 2: Drive
     var historyItems by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
@@ -77,26 +83,28 @@ fun DriveCinemaApp() {
     Scaffold(
         containerColor = Color(0xFF09090B),
         topBar = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF09090B))
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.PlayCircleFilled, contentDescription = null, tint = Color(0xFF6366F1))
-                    Spacer(Modifier.width(8.dp))
-                    Text("DriveCinema", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                }
-                Row {
-                    IconButton(onClick = { showAddLinkDialog = true }) {
-                        Icon(Icons.Default.AddLink, contentDescription = "Paste Drive Link", tint = Color.White)
+            if (!isFullscreen) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF09090B))
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.PlayCircleFilled, contentDescription = null, tint = Color(0xFF6366F1))
+                        Spacer(Modifier.width(8.dp))
+                        Text("DriveCinema", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     }
-                    IconButton(onClick = { showSettingsDialog = true }) {
-                        Icon(Icons.Default.Tune, contentDescription = "Server & Drive Settings", tint = Color.White)
+                    Row {
+                        IconButton(onClick = { showAddLinkDialog = true }) {
+                            Icon(Icons.Default.AddLink, contentDescription = "Paste Drive Link", tint = Color.White)
+                        }
+                        IconButton(onClick = { showSettingsDialog = true }) {
+                            Icon(Icons.Default.Tune, contentDescription = "Server & Drive Settings", tint = Color.White)
+                        }
                     }
                 }
             }
@@ -105,11 +113,13 @@ fun DriveCinemaApp() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .then(if (isFullscreen) Modifier else Modifier.padding(padding))
         ) {
             ExoPlayerBox(
                 video = currentVideo,
                 resumeTimeSec = resumeTimeSec,
+                isFullscreen = isFullscreen,
+                onFullscreenChange = { manualFullscreen = it },
                 hasNext = currentIdx < playlist.lastIndex,
                 hasPrev = currentIdx > 0,
                 onNext = {
@@ -144,7 +154,8 @@ fun DriveCinemaApp() {
                 }
             )
 
-            // Tabs: Videos / History / Drive
+            // Tabs: Videos / History / Drive (hidden in fullscreen/landscape)
+            if (!isFullscreen) {
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = Color(0xFF18181B),
@@ -232,14 +243,17 @@ fun DriveCinemaApp() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            val streamUrl = if (h.id.startsWith("drive-")) {
-                                                val fId = h.id.removePrefix("drive-")
-                                                DriveHelper.buildStreamUrl(fId, driveToken.ifBlank { null }, serverUrl)
-                                            } else h.src
-                                            val restored = VideoItem(h.id, h.title, h.subtitle, streamUrl, h.sourceType, driveToken.ifBlank { null })
-                                            playlist = listOf(restored) + playlist.filterNot { it.id == restored.id }
-                                            resumeTimeSec = h.currentTimeSec
-                                            currentIdx = 0
+                                            scope.launch {
+                                                val token = driveToken.ifBlank { null }
+                                                val streamUrl = if (h.id.startsWith("drive-")) {
+                                                    val fId = h.id.removePrefix("drive-")
+                                                    DriveHelper.resolvePlayableUrl(fId, token, serverUrl)
+                                                } else h.src
+                                                val restored = VideoItem(h.id, h.title, h.subtitle, streamUrl, h.sourceType, token)
+                                                playlist = listOf(restored) + playlist.filterNot { it.id == restored.id }
+                                                resumeTimeSec = h.currentTimeSec
+                                                currentIdx = 0
+                                            }
                                         }
                                 ) {
                                     Row(
@@ -306,6 +320,7 @@ fun DriveCinemaApp() {
                     }
                 }
             }
+            }
         }
     }
 
@@ -334,20 +349,25 @@ fun DriveCinemaApp() {
                 Button(onClick = {
                     val fileId = DriveHelper.extractDriveFileId(linkInput)
                     if (fileId != null) {
-                        val item = VideoItem(
-                            id = "drive-$fileId",
-                            title = titleInput.ifBlank { "Drive Video (${fileId.take(8)})" },
-                            subtitle = "Google Drive Stream",
-                            streamUrl = DriveHelper.buildStreamUrl(fileId, driveToken.ifBlank { null }, serverUrl),
-                            sourceType = "drive",
-                            accessToken = driveToken.ifBlank { null }
-                        )
-                        playlist = listOf(item) + playlist.filterNot { it.id == item.id }
-                        resumeTimeSec = 0L
-                        currentIdx = 0
+                        val title = titleInput.ifBlank { "Drive Video (${fileId.take(8)})" }
+                        val token = driveToken.ifBlank { null }
                         linkInput = ""
                         titleInput = ""
                         showAddLinkDialog = false
+                        scope.launch {
+                            val resolvedUrl = DriveHelper.resolvePlayableUrl(fileId, token, serverUrl)
+                            val item = VideoItem(
+                                id = "drive-$fileId",
+                                title = title,
+                                subtitle = "Google Drive Stream",
+                                streamUrl = resolvedUrl,
+                                sourceType = "drive",
+                                accessToken = token
+                            )
+                            playlist = listOf(item) + playlist.filterNot { it.id == item.id }
+                            resumeTimeSec = 0L
+                            currentIdx = 0
+                        }
                     }
                 }) { Text("Play") }
             },

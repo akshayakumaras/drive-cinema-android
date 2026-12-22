@@ -32,6 +32,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -55,6 +56,8 @@ data class TrackOption(
 fun ExoPlayerBox(
     video: VideoItem,
     resumeTimeSec: Long = 0L,
+    isFullscreen: Boolean = false,
+    onFullscreenChange: (Boolean) -> Unit = {},
     hasNext: Boolean,
     hasPrev: Boolean,
     onNext: () -> Unit,
@@ -73,8 +76,8 @@ fun ExoPlayerBox(
     var showControls by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var showUnlockPill by remember { mutableStateOf(false) }
-    var isLandscape by remember { mutableStateOf(false) }
     var seekBadge by remember { mutableStateOf<String?>(null) }
+    var playerError by remember { mutableStateOf<String?>(null) }
 
     // Track lists populated natively by ExoPlayer from MKV/MP4
     var audioTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
@@ -86,12 +89,16 @@ fun ExoPlayerBox(
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
 
-    val exoPlayer = remember(video.id, video.accessToken) {
+    val exoPlayer = remember(video.id, video.streamUrl, video.accessToken) {
+        playerError = null
         val headers = mutableMapOf<String, String>()
         if (!video.accessToken.isNullOrBlank()) {
             headers["Authorization"] = "Bearer ${video.accessToken}"
         }
         val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(20_000)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
 
@@ -151,6 +158,11 @@ fun ExoPlayerBox(
             override fun onTracksChanged(tracks: Tracks) {
                 refreshTracks(tracks)
             }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                playerError = "Unable to play this video (${error.errorCodeName}). Ensure Drive sharing is set to 'Anyone with the link'."
+            }
         }
         exoPlayer.addListener(listener)
         onDispose {
@@ -199,22 +211,22 @@ fun ExoPlayerBox(
     fun toggleLandscape() {
         val act = activity ?: return
         val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
-        if (!isLandscape) {
+        if (!isFullscreen) {
             act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            isLandscape = true
+            onFullscreenChange(true)
         } else {
             act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             controller.show(WindowInsetsCompat.Type.systemBars())
-            isLandscape = false
+            onFullscreenChange(false)
         }
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (isLandscape) Modifier.fillMaxHeight() else Modifier.aspectRatio(16f / 9f))
+            .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
             .background(Color.Black)
             .pointerInput(isLocked) {
                 detectTapGestures(
@@ -263,11 +275,27 @@ fun ExoPlayerBox(
             modifier = Modifier.fillMaxSize()
         )
 
-        if (isBuffering) {
+        if (isBuffering && playerError == null) {
             CircularProgressIndicator(
                 color = Color(0xFF6366F1),
                 modifier = Modifier.align(Alignment.Center)
             )
+        }
+
+        if (playerError != null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .padding(16.dp)
+            ) {
+                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = Color(0xFFF43F5E), modifier = Modifier.size(32.dp))
+                Spacer(Modifier.height(8.dp))
+                Text(playerError ?: "", color = Color.White, fontSize = 12.sp)
+            }
         }
 
         // Double-tap seek feedback
@@ -426,7 +454,7 @@ fun ExoPlayerBox(
                             }
                             IconButton(onClick = { toggleLandscape() }, modifier = Modifier.size(34.dp)) {
                                 Icon(
-                                    if (isLandscape) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                                     contentDescription = "Fullscreen",
                                     tint = Color.White,
                                     modifier = Modifier.size(22.dp)
